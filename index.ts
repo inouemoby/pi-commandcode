@@ -6,11 +6,7 @@ import {
   type Model,
   type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-// NOTE: jiti aliases rewrite every "@earendil-works/pi-ai/<subpath>" import to
-// the compat entrypoint's directory (dist/compat.js/<subpath>), which does not
-// exist. Importing the concrete file relatively bypasses the alias table.
-// @ts-expect-error compiled JS subpath without bundled type declarations
-import { convertMessages } from "./node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js";
+import { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
 import type { ExtensionAPI, ProviderModelConfig, ProviderConfig } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import * as path from "node:path";
