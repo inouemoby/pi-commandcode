@@ -6,7 +6,6 @@ import {
   type Model,
   type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
 import type { ExtensionAPI, ProviderModelConfig, ProviderConfig } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -19,6 +18,35 @@ const DEFAULT_CACHE_PATH = "commandcode-models.json";
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 const DEFAULT_MAX_TOKENS = 65_536;
 const REFRESH_TIMEOUT_MS = 15_000;
+
+type ConvertMessages = (
+  model: Model<"openai-completions">,
+  context: Context,
+  compat: Record<string, unknown>,
+) => unknown[];
+
+let convertMessagesPromise: Promise<ConvertMessages> | undefined;
+
+/**
+ * pi exposes the compatibility entrypoint as a peer package. Resolve its
+ * public URL first, then load the adjacent OpenAI conversion module from Pi's
+ * own runtime. This deliberately does not assume this package has a local
+ * node_modules directory or install pi-ai as a runtime dependency.
+ */
+async function getConvertMessages(): Promise<ConvertMessages> {
+  if (!convertMessagesPromise) {
+    convertMessagesPromise = (async () => {
+      const compatUrl = import.meta.resolve("@earendil-works/pi-ai/compat");
+      const apiUrl = new URL("./api/openai-completions.js", compatUrl).href;
+      const module = await import(apiUrl) as { convertMessages?: unknown };
+      if (typeof module.convertMessages !== "function") {
+        throw new Error("Pi runtime does not expose OpenAI message conversion.");
+      }
+      return module.convertMessages as ConvertMessages;
+    })();
+  }
+  return convertMessagesPromise;
+}
 
 type ModelRecord = Record<string, unknown>;
 type ModelApi = "openai-completions" | "anthropic-messages";
@@ -337,7 +365,8 @@ function streamCommandCodeBuffered(
     try {
       if (!options?.apiKey) throw new Error(`No API key for provider: ${model.provider}`);
       const compat = commandCodeCompat(model as Model<"openai-completions">);
-      const messages = convertMessages(model as Model<"openai-completions">, context, compat as any);
+      const convertMessages = await getConvertMessages();
+      const messages = convertMessages(model as Model<"openai-completions">, context, compat);
       const body: Record<string, unknown> = {
         model: model.id,
         messages,
