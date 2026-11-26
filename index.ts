@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ProviderModelConfig, ProviderConfig } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { streamCommandCode } from "./generate.ts";
 
 const PROVIDER_ID = "commandcode";
 const DISPLAY_NAME = "Command Code";
@@ -10,6 +11,12 @@ const DEFAULT_CACHE_PATH = "commandcode-models.json";
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 const DEFAULT_MAX_TOKENS = 65_536;
 const REFRESH_TIMEOUT_MS = 15_000;
+// Transport: "generate" (default) sends turns to /alpha/generate, the official CLI's
+// endpoint billed against the subscription allowance (works on Go). "provider" uses the
+// OpenAI/Anthropic-compatible /provider/v1/* API, which on Go is paid from credits only
+// (403 upgrade_required without credits). Set COMMANDCODE_TRANSPORT=provider to opt back.
+const GENERATE_API = "commandcode-generate";
+const USE_GENERATE = (process.env.COMMANDCODE_TRANSPORT?.trim().toLowerCase() || "generate") !== "provider";
 
 type ModelRecord = Record<string, unknown>;
 type ModelApi = "openai-completions" | "anthropic-messages";
@@ -183,6 +190,13 @@ function modelIsReasoning(record: ModelRecord, id: string, efforts: readonly str
 }
 
 function toProviderModel(record: ModelRecord): ProviderModelConfig | undefined {
+  const model = toProviderApiModel(record);
+  if (!model || !USE_GENERATE) return model;
+  const { compat: _compat, ...rest } = model as ProviderModelConfig & { compat?: unknown };
+  return { ...rest, api: GENERATE_API, baseUrl: "https://api.commandcode.ai" } as ProviderModelConfig;
+}
+
+function toProviderApiModel(record: ModelRecord): ProviderModelConfig | undefined {
   const id = typeof record.id === "string" ? record.id.trim() : "";
   if (!id) return undefined;
   const api = modelApi(record, id);
@@ -263,7 +277,12 @@ function zdrHeaders(): Record<string, string> | undefined {
 export default function piCommandCode(pi: ExtensionAPI): void {
   // Register synchronously from the last successful cache so Pi can restore
   // commandcode/<model> before any network refresh runs.
-  const initialModels = readApiKeyFromDisk() ? readCachedModels() : [];
+  const initialModels = (readApiKeyFromDisk() ? readCachedModels() : []).map((model) => {
+    // Caches written by older versions carry the /provider/v1 api; retarget them too.
+    if (!USE_GENERATE) return model;
+    const { compat: _compat, ...rest } = model as ProviderModelConfig & { compat?: unknown };
+    return { ...rest, api: GENERATE_API, baseUrl: "https://api.commandcode.ai" } as ProviderModelConfig;
+  });
 
   const provider: ProviderConfig = {
     name: DISPLAY_NAME,
@@ -271,7 +290,8 @@ export default function piCommandCode(pi: ExtensionAPI): void {
     // This creates Pi's native two-stage API-key login flow, like Ollama Cloud.
     apiKey: "$COMMAND_CODE_API_KEY",
     authHeader: true,
-    api: "openai-completions",
+    api: USE_GENERATE ? GENERATE_API : "openai-completions",
+    ...(USE_GENERATE ? { streamSimple: streamCommandCode } : {}),
     headers: zdrHeaders(),
     models: initialModels,
     refreshModels: async (context) => {
